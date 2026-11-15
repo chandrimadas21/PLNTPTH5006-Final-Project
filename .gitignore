@@ -1,0 +1,4 @@
+data/
+results/
+*.sif
+.DS_Store
