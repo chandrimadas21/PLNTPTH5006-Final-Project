@@ -55,18 +55,50 @@ done
 echo "Starting download for $run"
 date
 
-# Download the SRA archive
-apptainer exec --bind "$PWD:$PWD" "$container" \
-    prefetch "$run" \
-    --output-directory "$sra_dir/$run"
 
-# Convert SRA archive to paired-end FASTQ files
+# Define possible SRA archive locations
+archive1="$sra_dir/$run/$run.sra"
+archive2="$sra_dir/$run/$run/$run.sra"
+
+# Download only if an existing archive is unavailable
+if [[ -s "$archive1" || -s "$archive2" ]]; then
+
+    echo "Existing SRA archive found. Skipping download."
+
+else
+
+    apptainer exec --bind "$PWD:$PWD" "$container" \
+        prefetch "$run" \
+        --output-directory "$sra_dir/$run"
+
+fi
+
+# Identify the actual archive location
+if [[ -s "$archive1" ]]; then
+
+    archive="$archive1"
+
+elif [[ -s "$archive2" ]]; then
+
+    archive="$archive2"
+
+else
+
+    echo "SRA archive not found for $run" >&2
+    exit 1
+
+fi
+
+echo "Using SRA archive: $archive"
+
+# Convert the actual SRA file into paired-end FASTQ files
 apptainer exec --bind "$PWD:$PWD" "$container" \
-    fasterq-dump "$sra_dir/$run" \
+    fasterq-dump "$archive" \
     --split-files \
     --threads "$threads" \
     --outdir "$outdir" \
     --temp "$tmpdir"
+
 
 # Confirm both paired-end files exist
 test -s "$outdir/${run}_1.fastq"
