@@ -1,4 +1,3 @@
-
 #!/bin/bash
 
 #SBATCH --account=PAS3493
