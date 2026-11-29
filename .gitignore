@@ -1,4 +1,10 @@
 data/
 results/
+logs/
 *.sif
+.Rhistory
+.RData
+.Rproj.user/
+.quarto/
 .DS_Store
+slurm-*.out
