@@ -1,0 +1,373 @@
+
+---
+title: "Moisture-associated fungal transcript abundance in indoor dust"
+author: "Chandrima Das"
+date: today
+format:
+  html:
+    toc: true
+    embed-resources: true
+execute:
+  warning: false
+---
+
+## Research objective
+
+Investigate differences in fungal transcript abundance
+between 50% and 100% equilibrium relative humidity
+(ERH) in indoor dust, accounting for matched dust
+collection sites.
+
+## Package installation
+
+```{r}
+#| eval: false
+
+install.packages(c("tidyverse", "here", "BiocManager"))
+
+BiocManager::install(c("DESeq2", "tximport"))
+```
+
+## Load packages
+
+```{r}
+#| message: false
+
+library(tidyverse)
+library(here)
+
+here::i_am("analysis/expression_analysis.qmd")
+```
+
+## Define input and output paths
+
+```{r}
+metadata_file <- here("metadata/samples.tsv")
+
+salmon_dir <- here("results/salmon")
+
+fungal_ids_file <- here(
+  "results/taxonomy/fungal_transcript_ids.txt"
+)
+
+outdir <- here("results/expression")
+
+dir.create(
+  outdir,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+```
+
+## Read and prepare sample metadata
+
+```{r}
+meta <- read_tsv(
+  metadata_file,
+  col_types = cols(
+    run = col_character(),
+    site = col_character(),
+    erh = col_character()
+  )
+) |>
+  mutate(
+    site = factor(site),
+    erh = factor(
+      erh,
+      levels = c("50", "100"),
+      labels = c("ERH50", "ERH100")
+    )
+  )
+
+meta
+```
+
+## Verify experimental design
+
+```{r}
+stopifnot(
+  nrow(meta) == 10,
+  n_distinct(meta$run) == 10,
+  n_distinct(meta$site) == 5,
+  !anyNA(meta$erh)
+)
+
+design_table <- table(meta$site, meta$erh)
+
+stopifnot(all(design_table == 1))
+
+design_table
+
+meta |>
+  count(erh)
+```
+
+## Visualize sample distribution
+
+```{r}
+meta |>
+  ggplot(aes(x = erh, fill = erh)) +
+  geom_bar() +
+  labs(
+    title = "RNA-seq samples by humidity condition",
+    x = "Equilibrium relative humidity",
+    y = "Number of samples"
+  ) +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+## Import Salmon quantification
+
+The following analysis requires completed Salmon
+quantification for all ten samples.
+
+```{r}
+#| eval: false
+
+library(tximport)
+library(DESeq2)
+
+files <- file.path(
+  salmon_dir,
+  meta$run,
+  "quant.sf"
+)
+
+names(files) <- meta$run
+
+stopifnot(all(file.exists(files)))
+
+txi <- tximport(
+  files,
+  type = "salmon",
+  txOut = TRUE,
+  countsFromAbundance = "lengthScaledTPM"
+)
+
+dim(txi$counts)
+```
+
+## Construct the DESeq2 dataset
+
+```{r}
+#| eval: false
+
+sample_data <- as.data.frame(meta)
+
+rownames(sample_data) <- sample_data$run
+
+stopifnot(
+  identical(
+    colnames(txi$counts),
+    rownames(sample_data)
+  )
+)
+
+dds <- DESeqDataSetFromTximport(
+  txi,
+  colData = sample_data,
+  design = ~ site + erh
+)
+
+dds
+```
+
+## Retain taxonomically classified fungal transcripts
+
+This step requires the fungal transcript identifiers
+from the taxonomic classification workflow.
+
+```{r}
+#| eval: false
+
+fungal_ids <- read_lines(fungal_ids_file)
+
+keep_fungal <- rownames(dds) %in% fungal_ids
+
+stopifnot(any(keep_fungal))
+
+dds <- dds[keep_fungal, ]
+
+dim(dds)
+```
+
+## Filter low-abundance transcripts
+
+The filtering threshold is provisional and will be
+evaluated using the observed count distribution.
+
+```{r}
+#| eval: false
+
+keep <- rowSums(counts(dds) >= 10) >= 2
+
+dds <- dds[keep, ]
+
+dim(dds)
+```
+
+## Differential expression analysis
+
+The model accounts for matched dust collection sites
+and estimates the humidity-associated difference.
+
+```{r}
+#| eval: false
+
+dds <- DESeq(
+  dds,
+  sfType = "poscounts"
+)
+
+resultsNames(dds)
+
+res <- results(
+  dds,
+  contrast = c("erh", "ERH100", "ERH50"),
+  alpha = 0.05
+)
+
+summary(res)
+```
+
+## Principal component analysis
+
+Variance-stabilized counts will be used for exploratory
+visualization, not for differential expression testing.
+
+```{r}
+#| eval: false
+
+vsd <- varianceStabilizingTransformation(
+  dds,
+  blind = FALSE
+)
+
+pca_plot <- plotPCA(
+  vsd,
+  intgroup = c("erh", "site")
+) +
+  theme_bw()
+
+pca_plot
+
+ggsave(
+  file.path(outdir, "PCA.png"),
+  plot = pca_plot,
+  width = 7,
+  height = 5,
+  dpi = 300
+)
+```
+
+## Prepare differential expression results
+
+```{r}
+#| eval: false
+
+res_table <- as.data.frame(res) |>
+  rownames_to_column("transcript_id") |>
+  as_tibble() |>
+  arrange(padj) |>
+  mutate(
+    status = case_when(
+      padj < 0.05 & log2FoldChange >= 1 ~
+        "Higher at 100% ERH",
+
+      padj < 0.05 & log2FoldChange <= -1 ~
+        "Lower at 100% ERH",
+
+      TRUE ~ "Other"
+    )
+  )
+
+res_table |>
+  count(status)
+
+write_tsv(
+  res_table,
+  file.path(outdir, "DESeq2_results.tsv")
+)
+```
+
+## Volcano plot
+
+```{r}
+#| eval: false
+
+volcano_plot <- res_table |>
+  filter(
+    !is.na(padj),
+    !is.na(log2FoldChange)
+  ) |>
+  ggplot(
+    aes(
+      x = log2FoldChange,
+      y = -log10(pmax(padj, 1e-300)),
+      color = status
+    )
+  ) +
+  geom_point(alpha = 0.6, size = 1.5) +
+  geom_vline(
+    xintercept = c(-1, 1),
+    linetype = "dashed"
+  ) +
+  geom_hline(
+    yintercept = -log10(0.05),
+    linetype = "dashed"
+  ) +
+  scale_color_manual(
+    values = c(
+      "Higher at 100% ERH" = "firebrick",
+      "Lower at 100% ERH" = "steelblue",
+      "Other" = "grey70"
+    )
+  ) +
+  labs(
+    title = "Moisture-associated fungal transcript abundance",
+    x = "Log2 fold change (100% vs 50% ERH)",
+    y = "-Log10 adjusted p-value",
+    color = "Expression status"
+  ) +
+  theme_bw()
+
+volcano_plot
+
+ggsave(
+  file.path(outdir, "volcano_plot.png"),
+  plot = volcano_plot,
+  width = 7,
+  height = 5,
+  dpi = 300
+)
+```
+
+## Functional interpretation
+
+Differential expression results will subsequently be
+linked to eggNOG functional annotations using the
+original transcript identifiers.
+
+## Limitations
+
+Differences in fungal transcript abundance may reflect
+changes in microbial community composition, changes
+in transcriptional regulation, or both.
+
+The five matched dust sites represent a computationally
+manageable subset of the original study.
+
+Normalization within the fungal transcript subset
+supports relative rather than absolute abundance
+comparisons.
+
+The downstream analysis remains untested until the
+required assembly, quantification and taxonomic
+classification outputs become available.
+
+## Reproducibility
+
+```{r}
+sessionInfo()
+```
