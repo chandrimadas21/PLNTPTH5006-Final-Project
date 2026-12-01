@@ -35,6 +35,9 @@ Course project account: PAS3493
 
 Navigate to the project directory:
 
+mkdir -p logs data/{raw,processed,sra} \
+    results/{qc,assembly,salmon,taxonomy,annotation}
+
 ```bash
 cd /fs/ess/PAS3493/people/carbohydrate21/FP
 ```
