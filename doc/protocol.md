@@ -202,7 +202,7 @@ for file in results/qc/trimmed/*_fastqc.zip; do
 done
 ```
 
-The pilot retained 40,275,892 paired reads, corresponding
+The pilot retained 40,275,892 read pairs, corresponding
 to approximately 99.67% of the original read pairs.
 
 Adapter content improved from FAIL to WARN in both
@@ -236,7 +236,14 @@ results/qc/multiqc/multiqc_report.html
 
 Pilot Slurm job: 58056189.
 
-Status: Pilot submitted; completion requires verification.
+Status: Successfully tested on one sample.
+
+MultiQC aggregated four FastQC reports and two Trim Galore
+reports. The pilot job completed successfully in 18 seconds.
+
+Residual SMART primer-associated sequences remained abundant
+after standard adapter trimming. Additional primer-specific
+preprocessing will be evaluated before full assembly.
 
 ## 8. De novo metatranscriptome assembly
 
