@@ -20,9 +20,9 @@ container="oras://community.wave.seqera.io/library/sra-tools:3.4.1--c9eb93771eed
 run="${1:?Provide an SRA run accession}"
 
 # Define input and output paths
-metadata="metadata/samples.tsv"
-sra_dir="$PWD/data/sra"
-outdir="$PWD/data/raw"
+metadata="$2"
+sra_dir="$3"
+outdir="$4"
 tmpdir="$sra_dir/tmp-${run}-${SLURM_JOB_ID}"
 threads="$SLURM_CPUS_PER_TASK"
 

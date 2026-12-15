@@ -8,3 +8,10 @@ logs/
 .quarto/
 .DS_Store
 slurm-*.out
+
+# Saved R analysis objects
+*.RData
+*.rds
+
+# Temporary analysis backup
+analysis/expression_analysis_backup.qmd

@@ -1,372 +1,436 @@
 ---
-title: "Moisture-associated fungal transcript abundance in indoor dust"
+title: "Moisture-associated transcriptional profiles in indoor dust: A metatranscriptomic analysis"
 author: "Chandrima Das"
 date: today
 format:
   html:
     toc: true
     embed-resources: true
+    code-fold: true
 execute:
-  warning: false
+  message: false
+  error: false
 ---
 
 ## Research objective
 
-Investigate differences in fungal transcript abundance
-between 50% and 100% equilibrium relative humidity
-(ERH) in indoor dust, accounting for matched dust
-collection sites.
+I investigated whether relative transcript abundance in indoor dust differed between 50% and 100% equilibrium relative humidity (ERH). The original objective focused on fungi, but taxonomic and functional annotation were not completed. The analysis therefore addresses the assembled dust metatranscriptome as a whole.
 
-## Package installation
+## Materials and methods
 
-```{r}
-#| eval: false
+Ten paired-end RNA-seq libraries from five matched dust collection sites were selected from [NCBI BioProject PRJNA1072816](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA1072816). Each site contributed one library per humidity condition. Reads were assessed with FastQC and MultiQC, processed using Trim Galore and primer filtering, and downsampled for a shared rnaSPAdes assembly. The full primer-filtered libraries were quantified against this assembly using Salmon 2.12.0.
 
-install.packages(c("tidyverse", "here", "BiocManager"))
-
-BiocManager::install(c("DESeq2", "tximport"))
-```
-
-## Load packages
+Transcript abundance estimates were imported with tximport using `txOut = TRUE` and `countsFromAbundance = "lengthScaledTPM"`. The DESeq2 dataset retained transcripts with rounded estimated counts of at least 10 in at least two libraries. The model included site and humidity (`~ site + erh`), using positive-count size factor estimation. The contrast was 100% versus 50% ERH, with Benjamini–Hochberg adjusted p-values and a 5% false discovery rate. An absolute estimated log2 fold change of at least one was also used as a descriptive effect-size filter.
 
 ```{r}
-#| message: false
-
+#| label: setup
 library(tidyverse)
 library(here)
-
-here::i_am("analysis/expression_analysis.qmd")
-```
-
-## Define input and output paths
-
-```{r}
-metadata_file <- here("metadata/samples.tsv")
-
-salmon_dir <- here("results/salmon")
-
-fungal_ids_file <- here(
-  "results/taxonomy/fungal_transcript_ids.txt"
-)
-
-outdir <- here("results/expression")
-
-dir.create(
-  outdir,
-  recursive = TRUE,
-  showWarnings = FALSE
-)
-```
-
-## Read and prepare sample metadata
-
-```{r}
-meta <- read_tsv(
-  metadata_file,
-  col_types = cols(
-    run = col_character(),
-    site = col_character(),
-    erh = col_character()
-  )
-) |>
-  mutate(
-    site = factor(site),
-    erh = factor(
-      erh,
-      levels = c("50", "100"),
-      labels = c("ERH50", "ERH100")
-    )
-  )
-
-meta
-```
-
-## Verify experimental design
-
-```{r}
-stopifnot(
-  nrow(meta) == 10,
-  n_distinct(meta$run) == 10,
-  n_distinct(meta$site) == 5,
-  !anyNA(meta$erh)
-)
-
-design_table <- table(meta$site, meta$erh)
-
-stopifnot(all(design_table == 1))
-
-design_table
-
-meta |>
-  count(erh)
-```
-
-## Visualize sample distribution
-
-```{r}
-meta |>
-  ggplot(aes(x = erh, fill = erh)) +
-  geom_bar() +
-  labs(
-    title = "RNA-seq samples by humidity condition",
-    x = "Equilibrium relative humidity",
-    y = "Number of samples"
-  ) +
-  theme_bw() +
-  theme(legend.position = "none")
-```
-
-## Import Salmon quantification
-
-The following analysis requires completed Salmon
-quantification for all ten samples.
-
-```{r}
-#| eval: false
-
 library(tximport)
 library(DESeq2)
+library(jsonlite)
+here::i_am("analysis/expression_analysis.qmd")
 
-files <- file.path(
-  salmon_dir,
-  meta$run,
-  "quant.sf"
-)
+outdir <- here("results/expression")
+figdir <- here("results/figures")
+dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
+dir.create(figdir, recursive = TRUE, showWarnings = FALSE)
 
-names(files) <- meta$run
+meta <- readr::read_tsv(here("metadata/samples.tsv"),
+                        col_types = readr::cols(.default = readr::col_character())) |>
+  mutate(site = factor(site),
+         erh = factor(erh, levels = c("50", "100"),
+                      labels = c("ERH50", "ERH100")))
+stopifnot(nrow(meta) == 10, n_distinct(meta$run) == 10,
+          n_distinct(meta$site) == 5, !anyNA(meta$erh),
+          all(table(meta$site, meta$erh) == 1))
 
-stopifnot(all(file.exists(files)))
-
-txi <- tximport(
-  files,
-  type = "salmon",
-  txOut = TRUE,
-  countsFromAbundance = "lengthScaledTPM"
-)
-
-dim(txi$counts)
+erh_colors <- c(ERH50 = "#2878B5", ERH100 = "#DF8432")
+theme_fp <- theme_bw(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"),
+        panel.grid.minor = element_blank())
+save_figure <- function(p, name, width = 7, height = 5) {
+  ggsave(filename = file.path(figdir, name), plot = p, width = width,
+         height = height, dpi = 300, bg = "white")
+}
+knitr::kable(meta, caption = "Matched sample metadata.")
 ```
 
-## Construct the DESeq2 dataset
+### Statistical workflow and saved checkpoints
+
+The report reuses the previously fitted model. If the checkpoints are absent, the code rebuilds the model from the original Salmon output. Checkpoints must be removed and regenerated if inputs, filtering or the model change.
 
 ```{r}
-#| eval: false
+#| label: model
+dds_file <- file.path(outdir, "dds.rds")
+res_file <- file.path(outdir, "deseq2_results.rds")
+if (file.exists(dds_file) && file.exists(res_file)) {
+  dds <- readRDS(dds_file)
+  res <- readRDS(res_file)
+} else {
+  files <- setNames(file.path(here("results/salmon"), meta$run, "quant.sf"), meta$run)
+  stopifnot(all(file.exists(files)))
+  txi <- tximport(files, type = "salmon", txOut = TRUE,
+                  countsFromAbundance = "lengthScaledTPM")
+  sample_data <- as.data.frame(meta)
+  rownames(sample_data) <- sample_data$run
+  dds <- DESeqDataSetFromTximport(txi, colData = sample_data, design = ~ site + erh)
+  dds <- dds[rowSums(counts(dds) >= 10) >= 2, ]
+  dds <- DESeq(dds, sfType = "poscounts")
+  res <- results(dds, contrast = c("erh", "ERH100", "ERH50"), alpha = 0.05)
+  saveRDS(dds, dds_file)
+  saveRDS(res, res_file)
+}
+stopifnot(identical(colnames(dds), meta$run),
+          identical(rownames(dds), rownames(res)),
+          identical(as.character(colData(dds)$erh), as.character(meta$erh)),
+          identical(as.character(colData(dds)$site), as.character(meta$site)),
+          all(rowSums(counts(dds) >= 10) >= 2),
+          "erh_ERH100_vs_ERH50" %in% resultsNames(dds))
+```
 
-sample_data <- as.data.frame(meta)
+## Results
 
-rownames(sample_data) <- sample_data$run
+### Read retention
+
+
+```{r}
+#| label: qc-counts
+#| message: false
+
+qc_data <- readr::read_tsv(
+  here("results/qc/multiqc_final/multiqc_data/multiqc_fastqc.txt"),
+  show_col_types = FALSE
+)
+
+read_counts <- function(data, pattern) {
+
+  x <- data |>
+    dplyr::filter(str_detect(Filename, pattern)) |>
+    transmute(
+      run = str_extract(Filename, "SRR[0-9]+"),
+      mate = str_extract(Filename, "_[12](?=\\.)"),
+      reads = as.numeric(`Total Sequences`)
+    ) |>
+    dplyr::filter(run %in% meta$run)
+
+  stopifnot(
+    nrow(x) == 20,
+    !anyDuplicated(x[c("run", "mate")]),
+    !anyNA(x$reads),
+    setequal(x$run, meta$run)
+  )
+
+  pairs <- pivot_wider(
+    x,
+    names_from = mate,
+    values_from = reads
+  )
+
+  stopifnot(
+    all(c("_1", "_2") %in% names(pairs)),
+    !anyNA(pairs$`_1`),
+    !anyNA(pairs$`_2`),
+    all(pairs$`_1` == pairs$`_2`)
+  )
+
+  transmute(pairs, run, pairs = `_1`)
+}
+
+raw <- read_counts(
+  qc_data,
+  "^SRR[0-9]+_[12]\\.fastq\\.gz$"
+)
+
+final <- read_counts(
+  qc_data,
+  "^SRR[0-9]+_[12]\\.fq\\.gz$"
+)
+
+qc <- meta |>
+  left_join(
+    dplyr::rename(raw, raw_pairs = pairs),
+    by = "run"
+  ) |>
+  left_join(
+    dplyr::rename(final, retained_pairs = pairs),
+    by = "run"
+  ) |>
+  mutate(
+    retention_percent = 100 * retained_pairs / raw_pairs
+  )
 
 stopifnot(
-  identical(
-    colnames(txi$counts),
-    rownames(sample_data)
-  )
+  nrow(qc) == 10,
+  !anyNA(qc$raw_pairs),
+  !anyNA(qc$retained_pairs),
+  all(qc$raw_pairs > 0),
+  all(qc$retained_pairs <= qc$raw_pairs)
 )
 
-dds <- DESeqDataSetFromTximport(
-  txi,
-  colData = sample_data,
-  design = ~ site + erh
+write_csv(
+  qc,
+  file.path(outdir, "read_retention.csv")
 )
 
-dds
-```
-
-## Retain taxonomically classified fungal transcripts
-
-This step requires the fungal transcript identifiers
-from the taxonomic classification workflow.
-
-```{r}
-#| eval: false
-
-fungal_ids <- read_lines(fungal_ids_file)
-
-keep_fungal <- rownames(dds) %in% fungal_ids
-
-stopifnot(any(keep_fungal))
-
-dds <- dds[keep_fungal, ]
-
-dim(dds)
-```
-
-## Filter low-abundance transcripts
-
-The filtering threshold is provisional and will be
-evaluated using the observed count distribution.
-
-```{r}
-#| eval: false
-
-keep <- rowSums(counts(dds) >= 10) >= 2
-
-dds <- dds[keep, ]
-
-dim(dds)
-```
-
-## Differential expression analysis
-
-The model accounts for matched dust collection sites
-and estimates the humidity-associated difference.
-
-```{r}
-#| eval: false
-
-dds <- DESeq(
-  dds,
-  sfType = "poscounts"
-)
-
-resultsNames(dds)
-
-res <- results(
-  dds,
-  contrast = c("erh", "ERH100", "ERH50"),
-  alpha = 0.05
-)
-
-summary(res)
-```
-
-## Principal component analysis
-
-Variance-stabilized counts will be used for exploratory
-visualization, not for differential expression testing.
-
-```{r}
-#| eval: false
-
-vsd <- varianceStabilizingTransformation(
-  dds,
-  blind = FALSE
-)
-
-pca_plot <- plotPCA(
-  vsd,
-  intgroup = c("erh", "site")
-) +
-  theme_bw()
-
-pca_plot
-
-ggsave(
-  file.path(outdir, "PCA.png"),
-  plot = pca_plot,
-  width = 7,
-  height = 5,
-  dpi = 300
+knitr::kable(
+  qc,
+  digits = 2,
+  caption = "Read retention across the ten RNA-seq libraries."
 )
 ```
 
-## Prepare differential expression results
+Across all ten libraries, `r format(sum(qc$raw_pairs), big.mark=",", scientific=FALSE)` read pairs were present before processing and `r format(sum(qc$retained_pairs), big.mark=",", scientific=FALSE)` remained afterward (weighted retention: `r round(100*sum(qc$retained_pairs)/sum(qc$raw_pairs),2)`%). Counts represent read pairs rather than individual mates.
 
 ```{r}
-#| eval: false
+#| label: fig-read-retention
+#| fig-cap: "Read pairs before and after preprocessing."
+p <- qc |> mutate(sample = paste(site, erh)) |>
+  pivot_longer(c(raw_pairs, retained_pairs), names_to = "stage", values_to = "pairs") |>
+  ggplot(aes(sample, pairs/1e6, fill = stage)) +
+  geom_col(position = "dodge") +
+  scale_fill_manual(values = c(raw_pairs = "grey65", retained_pairs = "#2878B5"),
+                    labels = c("Before", "After")) +
+  labs(x = "Library", y = "Read pairs (millions)", fill = NULL) +
+  theme_fp + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+p
+save_figure(p, "Figure_QC_read_retention.png", 9, 5)
+```
 
+### Assembly characteristics
+
+```{r}
+#| label: assembly-statistics
+assembly <- read_tsv(file.path(outdir, "transcript_lengths.tsv"), show_col_types = FALSE)
+l <- sort(assembly$length_bp, decreasing = TRUE)
+assembly_summary <- tibble(total_transcripts = length(l), total_length_Mb = sum(l)/1e6,
+                           mean_length = mean(l), median_length = median(l),
+                           minimum_length = min(l), maximum_length = max(l),
+                           transcripts_1000bp = sum(l >= 1000),
+                           transcripts_2000bp = sum(l >= 2000),
+                           N50 = l[which(cumsum(l) >= sum(l)/2)[1]])
+knitr::kable(assembly_summary, digits = 2)
+write_csv(assembly_summary, file.path(outdir, "assembly_summary.csv"))
+```
+
+The assembly contained `r format(length(l), big.mark=",")` sequences, with a median length of `r median(l)` bp and an N50 of `r assembly_summary$N50` bp. Many sequences were short, which may reflect fragmented transcripts and could limit subsequent annotation.
+
+```{r}
+#| label: fig-transcript-length
+#| fig-cap: "Length distribution of assembled sequences."
+p <- ggplot(assembly, aes(length_bp)) +
+  geom_histogram(bins = 60, fill = "#2878B5", colour = "white", linewidth = 0.2) +
+  scale_x_log10(labels = scales::label_comma()) +
+  labs(x = "Transcript length (bp, log scale)", y = "Number of transcripts") + theme_fp
+p
+save_figure(p, "Figure_1_transcript_length.png")
+```
+
+### Salmon mapping efficiency
+
+```{r}
+#| label: mapping-statistics
+mapping_stats <- purrr::map_dfr(meta$run, function(id) {
+  x <- jsonlite::fromJSON(here("results/salmon", id, "aux_info", "meta_info.json"))
+  tibble(run = id, processed_fragments = x$num_processed,
+         mapped_fragments = x$num_mapped, mapping_percent = x$percent_mapped)
+}) |> left_join(meta, by = "run")
+stopifnot(nrow(mapping_stats) == 10, all(is.finite(mapping_stats$mapping_percent)))
+mapping_summary <- mapping_stats |> group_by(erh) |>
+  summarise(mean_mapping = mean(mapping_percent), sd_mapping = sd(mapping_percent),
+            minimum_mapping = min(mapping_percent), maximum_mapping = max(mapping_percent),
+            .groups = "drop")
+knitr::kable(mapping_stats, digits = 2)
+knitr::kable(mapping_summary, digits = 2)
+write_csv(mapping_stats, file.path(outdir, "salmon_mapping_statistics.csv"))
+```
+
+Mapping percentages ranged from `r round(min(mapping_stats$mapping_percent),2)`% to `r round(max(mapping_stats$mapping_percent),2)`%. These percentages describe representation of the filtered libraries in the shared assembly, not the fraction of reads originating from fungi.
+
+```{r}
+#| label: fig-salmon-mapping
+#| fig-cap: "Percentage of fragments mapped to the shared assembly."
+p <- ggplot(mapping_stats, aes(site, mapping_percent, fill = erh)) +
+  geom_col(position = "dodge") +
+  scale_fill_manual(values = erh_colors, labels = c("50% ERH", "100% ERH")) +
+  scale_y_continuous(limits = c(0,100)) +
+  labs(x = "Collection site", y = "Mapped fragments (%)", fill = "Humidity") + theme_fp
+p
+save_figure(p, "Figure_2_salmon_mapping.png")
+```
+
+### Sample-level abundance patterns
+
+```{r}
+#| label: transformation
+vsd <- varianceStabilizingTransformation(dds, blind = FALSE)
+mat <- assay(vsd)
+stopifnot(identical(colnames(mat), as.character(meta$run)),
+          identical(rownames(mat), rownames(dds)))
+pca_data <- plotPCA(vsd, intgroup = c("erh", "site"), ntop = 500, returnData = TRUE)
+percent_var <- 100 * attr(pca_data, "percentVar")
+write_csv(pca_data, file.path(outdir, "PCA_coordinates.csv"))
+```
+
+```{r}
+#| label: fig-pca
+#| fig-cap: "PCA of the 500 most variable variance-stabilized transcripts. Lines connect matched sites."
+p <- ggplot(pca_data, aes(PC1, PC2)) +
+  geom_line(aes(group = site), colour = "grey65", linetype = "dashed") +
+  geom_point(aes(colour = erh, shape = site), size = 4) +
+  scale_color_manual(values = erh_colors, labels = c("50% ERH", "100% ERH")) +
+  labs(x = sprintf("PC1 (%.1f%%)", percent_var[1]),
+       y = sprintf("PC2 (%.1f%%)", percent_var[2]),
+       colour = "Humidity", shape = "Site") + theme_fp
+p
+save_figure(p, "Figure_3_PCA.png")
+```
+
+The first two principal components explained `r round(percent_var[1],1)`% and `r round(percent_var[2],1)`% of the variation among samples in the selected transcripts. PCA is exploratory and does not by itself establish a statistically significant humidity effect.
+
+```{r}
+#| label: fig-correlation
+#| fig-cap: "Pearson correlations of variance-stabilized transcript abundance across libraries."
+sample_labels <- paste(meta$site, meta$erh, sep = "_")
+cm <- cor(mat)
+dimnames(cm) <- list(sample_labels, sample_labels)
+ct <- as.data.frame(as.table(cm))
+names(ct) <- c("sample1", "sample2", "correlation")
+p <- ggplot(ct, aes(sample1, sample2, fill = correlation)) +
+  geom_tile() + geom_text(aes(label = sprintf("%.2f", correlation)), size = 3) +
+  scale_fill_gradient(low = "white", high = "#2878B5", limits = c(-1, 1)) +
+  coord_equal() + labs(x = NULL, y = NULL, fill = "Pearson r") + theme_fp +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+p
+save_figure(p, "Figure_4_sample_correlation.png", 8, 7)
+write.csv(cm, file.path(outdir, "sample_correlation_matrix.csv"))
+```
+
+### Differential transcript abundance
+
+```{r}
+#| label: differential-summary
 res_table <- as.data.frame(res) |>
-  rownames_to_column("transcript_id") |>
+  tibble::rownames_to_column("transcript_id") |>
   as_tibble() |>
-  arrange(padj) |>
-  mutate(
-    status = case_when(
-      padj < 0.05 & log2FoldChange >= 1 ~
-        "Higher at 100% ERH",
-
-      padj < 0.05 & log2FoldChange <= -1 ~
-        "Lower at 100% ERH",
-
-      TRUE ~ "Other"
-    )
-  )
-
-res_table |>
-  dplyr::count(status)
-
-write_tsv(
-  res_table,
-  file.path(outdir, "DESeq2_results.tsv")
-)
+  mutate(status = case_when(
+    is.na(padj) ~ "No adjusted p-value",
+    padj < 0.05 & log2FoldChange > 0 ~ "Higher at 100% ERH",
+    padj < 0.05 & log2FoldChange < 0 ~ "Lower at 100% ERH",
+    TRUE ~ "Not significant"),
+    twofold = !is.na(padj) & padj < 0.05 & abs(log2FoldChange) >= 1) |>
+  arrange(padj)
+de_summary <- res_table |> dplyr::count(status, name = "transcripts") |>
+  mutate(percentage = 100 * transcripts / sum(transcripts))
+effect_summary <- res_table |> summarise(
+  significant = sum(padj < 0.05, na.rm = TRUE),
+  higher_twofold = sum(twofold & log2FoldChange >= 1, na.rm = TRUE),
+  lower_twofold = sum(twofold & log2FoldChange <= -1, na.rm = TRUE))
+knitr::kable(de_summary, digits = 2)
+knitr::kable(effect_summary)
+write_csv(res_table, file.path(outdir, "DESeq2_results.csv"))
+write_csv(de_summary, file.path(outdir, "DESeq2_summary.csv"))
+write_csv(effect_summary, file.path(outdir, "DESeq2_effect_summary.csv"))
 ```
 
-## Volcano plot
+Of the `r format(nrow(dds), big.mark=",")` retained transcripts, `r format(effect_summary$significant, big.mark=",")` had an adjusted p-value below 0.05. Among these, `r format(sum(res_table$status == "Higher at 100% ERH"), big.mark=",")` had higher relative abundance at 100% ERH and `r format(sum(res_table$status == "Lower at 100% ERH"), big.mark=",")` had lower relative abundance. Of the significant transcripts, `r format(effect_summary$higher_twofold, big.mark=",")` and `r format(effect_summary$lower_twofold, big.mark=",")` had estimated increases and decreases of at least twofold, respectively. These findings describe assembled transcript sequences, not unique genes or identified fungal transcripts.
 
 ```{r}
-#| eval: false
-
-volcano_plot <- res_table |>
-  filter(
-    !is.na(padj),
-    !is.na(log2FoldChange)
-  ) |>
-  ggplot(
-    aes(
-      x = log2FoldChange,
-      y = -log10(pmax(padj, 1e-300)),
-      color = status
-    )
-  ) +
-  geom_point(alpha = 0.6, size = 1.5) +
-  geom_vline(
-    xintercept = c(-1, 1),
-    linetype = "dashed"
-  ) +
-  geom_hline(
-    yintercept = -log10(0.05),
-    linetype = "dashed"
-  ) +
-  scale_color_manual(
-    values = c(
-      "Higher at 100% ERH" = "firebrick",
-      "Lower at 100% ERH" = "steelblue",
-      "Other" = "grey70"
-    )
-  ) +
-  labs(
-    title = "Moisture-associated fungal transcript abundance",
-    x = "Log2 fold change (100% vs 50% ERH)",
-    y = "-Log10 adjusted p-value",
-    color = "Expression status"
-  ) +
-  theme_bw()
-
-volcano_plot
-
-ggsave(
-  file.path(outdir, "volcano_plot.png"),
-  plot = volcano_plot,
-  width = 7,
-  height = 5,
-  dpi = 300
-)
+#| label: fig-volcano
+#| fig-cap: "Differential abundance at 100% versus 50% ERH. Dashed lines mark FDR 0.05 and estimated twofold changes. Color denotes FDR significance and direction, regardless of fold change."
+p <- res_table |> dplyr::filter(is.finite(log2FoldChange), !is.na(padj)) |>
+  ggplot(aes(log2FoldChange, -log10(pmax(padj, .Machine$double.xmin)), colour = status)) +
+  geom_point(size = 0.65, alpha = 0.45) +
+  geom_vline(xintercept = c(-1,1), linetype = "dashed") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed") +
+  scale_color_manual(values = c("Higher at 100% ERH" = "#DF8432",
+                                "Lower at 100% ERH" = "#2878B5",
+                                "Not significant" = "grey65")) +
+  labs(x = "Log2 fold change (100% vs 50% ERH)", y = "-Log10 adjusted p-value",
+       colour = NULL) + theme_fp
+p
+save_figure(p, "Figure_5_volcano.png", 8, 5)
 ```
 
-## Functional interpretation
+```{r}
+#| label: fig-expression-heatmap
+#| fig-cap: "Row-standardized variance-stabilized abundance of up to 30 significant transcripts ranked by adjusted p-value. This is a selected, descriptive view."
+selected <- res_table |> dplyr::filter(!is.na(padj), padj < 0.05) |>
+  dplyr::slice_head(n = 30)
+if (nrow(selected) > 0) {
+  stopifnot(all(selected$transcript_id %in% rownames(mat)))
+  z <- mat[selected$transcript_id, , drop = FALSE]
+  row_sd <- apply(z, 1, sd)
+  z <- z[is.finite(row_sd) & row_sd > 0, , drop = FALSE]
+  if (nrow(z) > 0) {
+  z <- t(scale(t(z)))
+  rownames(z) <- sub("_length_.*", "", rownames(z))
+  colnames(z) <- sample_labels
+  ht <- as.data.frame(as.table(z))
+  names(ht) <- c("transcript", "sample", "z")
+  p <- ggplot(ht, aes(sample, transcript, fill = z)) +
+    geom_tile() + scale_fill_gradient2(low = "#2878B5", mid = "white", high = "#B44B3A") +
+    labs(x = NULL, y = "Transcript ID", fill = "Row z-score") + theme_fp +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1),
+          axis.text.y = element_text(size = 7))
+  print(p)
+  save_figure(p, "Figure_6_expression_heatmap.png", 8, 8)
+  write.csv(z, file.path(outdir, "selected_transcript_zscores.csv"))
+  write_csv(selected, file.path(outdir, "selected_transcript_results.csv"))
+  }
+}
+```
 
-Differential expression results will subsequently be
-linked to eggNOG functional annotations using the
-original transcript identifiers.
+## Discussion
 
-## Limitations
+In this project, I developed a metatranscriptomic workflow to investigate moisture-associated differences in relative transcript abundance in indoor dust. Across five matched collection sites, the analysis revealed substantial differences in RNA abundance profiles between 50% and 100% ERH.Approximately 75% of the original sequencing read pairs were retained after preprocessing. Interestingly, Salmon mapping efficiency was consistently higher at 100% ERH across all five collection sites. This difference may reflect variation in transcript composition or differences in how well transcripts from each humidity condition were represented in the shared assembly. However, mapping efficiency alone does not indicate greater microbial activity, and differences in assembly representation should be considered when interpreting the downstream abundance results. The PCA revealed clear separation between humidity conditions, with PC1 explaining 71.4% of the variation among samples for the 500 most variable transcripts. The sample correlation analysis showed a similar pattern, with greater similarity generally observed among samples exposed to the same humidity condition. Together, these exploratory analyses suggest that humidity was a major source of variation in the selected dataset. The distinct position of samples from site S5 along PC2 also highlights the contribution of site-specific variation.
 
-Differences in fungal transcript abundance may reflect
-changes in microbial community composition, changes
-in transcriptional regulation, or both.
+The paired DESeq2 analysis identified 40,309 transcripts with significant differences in relative abundance between the two humidity conditions. Of these, 18,846 had higher abundance and 21,463 had lower abundance at 100% ERH. Including collection site in the statistical model allowed the humidity comparison to account for baseline differences among matched sites.
 
-The five matched dust sites represent a computationally
-manageable subset of the original study.
+The observed abundance differences may reflect changes in community composition, transcriptional activity within individual organisms, or both. Without taxonomic and functional annotation, it is not possible to determine which organisms or biological processes contributed to these patterns.
 
-Normalization within the fungal transcript subset
-supports relative rather than absolute abundance
-comparisons.
+My original motivation for this project was to investigate fungal responses to moisture in indoor environments. Although fungal-specific classification was not completed, the results demonstrate the usefulness of metatranscriptomic analysis for examining moisture-associated changes in indoor dust RNA profiles. The computational workflow developed here provides a foundation for subsequent fungal-specific analyses and for my future research involving indoor environmental microbiomes.
 
-The downstream analysis remains untested until the
-required assembly, quantification and taxonomic
-classification outputs become available.
+### Limitations and future directions
+
+This analysis was based on five matched dust collection sites, which limits the generalizability of the findings to other indoor environments.The relatively short median transcript length of 208 bp and N50 of 317 bp suggest that many assembled sequences may represent partial transcripts. Multiple assembled sequences may also originate from the same biological gene. Therefore, the number of differentially abundant transcripts should not be interpreted as the number of differentially expressed genes. A subset of the sequencing reads was used to construct the shared assembly. Although transcript abundance was subsequently estimated using the full retained libraries, sequences absent from the assembly could not be quantified. The systematic differences in mapping efficiency between humidity conditions represent an additional consideration when interpreting the abundance comparisons.
+
+Furthermore, relative abundance normalization does not establish absolute changes in microbial biomass or total transcriptional activity. Large shifts in community composition may also influence normalization and estimated fold changes.
+
+Future work should focus on taxonomic classification, coding sequence prediction and functional annotation to identify fungal-derived transcripts and investigate the biological pathways associated with moisture exposure in indoor dust.
+
+## Conclusion
+
+This project established a computational workflow for analyzing metatranscriptomic sequencing data from indoor dust, including read preprocessing, de novo assembly, transcript quantification and paired statistical analysis.
+The results revealed clear differences in relative transcript abundance between 50% and 100% ERH across five matched dust collection sites. Both exploratory analyses and differential abundance testing supported the association between moisture and variation in indoor dust RNA profiles.
+Although fungal-specific and functional responses could not be resolved, this project provides a foundation for further investigation of microbial transcriptional activity in indoor environments. The workflow and skills developed through this project will also be useful for my future research involving indoor dust metatranscriptomics.
+
+## Data and software references
+
+- Original study: [https://doi.org/10.1186/s40168-024-01915-9](https://doi.org/10.1186/s40168-024-01915-9)
+- NCBI BioProject: [PRJNA1072816](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA1072816)
+- [FastQC](https://www.bioinformatics.babraham.ac.uk/projects/fastqc/)
+- [Trim Galore](https://github.com/FelixKrueger/TrimGalore)
+- [Cutadapt](https://cutadapt.readthedocs.io/)
+- [MultiQC](https://multiqc.info/)
+- [Seqtk](https://github.com/lh3/seqtk)
+- [rnaSPAdes](https://github.com/ablab/spades)
+- [Salmon](https://doi.org/10.1038/nmeth.4197)
+- [tximport](https://doi.org/10.12688/f1000research.7563.2)
+- [DESeq2](https://doi.org/10.1186/s13059-014-0550-8)
+- [R](https://www.r-project.org/)
+- [Quarto](https://quarto.org/)
+- [Ohio Supercomputer Center](https://www.osc.edu/)
+
+
 
 ## Reproducibility
 
+The computational workflow was implemented using Bash, SLURM, R and Quarto on the Ohio Supercomputer Center. Sample metadata, analysis scripts and workflow documentation were maintained in a version-controlled Git repository.
+
+Previously generated computational outputs were reused during report rendering to avoid unnecessary repetition of computationally intensive analyses. The software environment used for the statistical analysis is documented below.
+
 ```{r}
+#| label: session-info
 sessionInfo()
 ```
