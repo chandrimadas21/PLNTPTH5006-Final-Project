@@ -1,405 +1,267 @@
-
 # Computational Analysis Protocol
 
-## Project objective
+**Project:** Moisture-associated transcriptional profiles in indoor dust: A metatranscriptomic analysis  
+**Author:** Chandrima Das  
+**Course:** PLNT PTH 5006, Autumn 2026
 
-Investigate differences in fungal transcript abundance
-between 50% and 100% equilibrium relative humidity (ERH)
-in indoor dust using publicly available metatranscriptomic
-RNA-seq data.
+## 1. Objective and data source
 
-The analysis accounts for matched dust collection sites
-and aims to identify potential moisture-associated fungal
-functions.
+This project examines differences in relative transcript abundance between 50% and 100% equilibrium relative humidity (ERH) in indoor dust. Five matched collection sites provide ten paired-end RNA-seq libraries. The analysis is community-level; taxonomic classification and functional annotation were not completed.
 
-## 1. Data source
+- Original publication: https://doi.org/10.1186/s40168-024-01915-9
+- NCBI BioProject: https://www.ncbi.nlm.nih.gov/bioproject/PRJNA1072816
+- Original metadata: `metadata/SraRunTable.csv`
+- Selected libraries: `metadata/samples.tsv`
 
-Original publication:
-https://doi.org/10.1186/s40168-024-01915-9
+| Site | 50% ERH | 100% ERH |
+|---|---|---|
+| S2 | SRR27901443 | SRR27901441 |
+| S3 | SRR27901440 | SRR27901438 |
+| S5 | SRR27901459 | SRR27901457 |
+| S7 | SRR27901453 | SRR27901450 |
+| S8 | SRR27901449 | SRR27901447 |
 
-NCBI BioProject: PRJNA1072816
+## 2. Computing environment and data availability
 
-SRA metadata:
-metadata/SraRunTable.csv
+The workflow was executed on the Ohio Supercomputer Center (OSC) under course allocation `PAS3493`, using Bash, Slurm, Apptainer, R and Quarto. Container URIs and Slurm resource requests are specified in the shell scripts.
 
-The analysis focuses on five matched dust collection
-sites, each represented by one sample at 50% ERH and
-one sample at 100% ERH.
+Existing OSC project: `/fs/ess/PAS3493/people/carbohydrate21/FP`
 
-## 2. Computing environment
+Raw paired-end FASTQ files: `/fs/ess/PAS3493/people/carbohydrate21/FP/data/raw/`
 
-All computational analyses are conducted at the
-Ohio Supercomputer Center (OSC).
+Other existing outputs (relative to that OSC project):
 
-Course project account: PAS3493
+- `data/processed/`: Trim Galore reads
+- `data/primer_filtered/`: final primer-filtered reads
+- `data/downsampled/`: assembly input reads
+- `results/qc/multiqc_final/`: final QC report and tables
+- `results/assembly/rnaspades/transcripts.fasta`: shared assembly
+- `results/salmon/`: quantification outputs and index
+- `results/expression/`: statistical tables and saved R objects
+- `results/figures/`: figures
+- `logs/`: Slurm job logs
 
-Navigate to the project directory:
+Raw reads and large intermediate outputs are intentionally excluded from Git. Instructors with access to PAS3493 can use the existing data instead of downloading again. Access depends on OSC filesystem permissions.
 
-mkdir -p logs data/{raw,processed,sra} \
-    results/{qc,assembly,salmon,taxonomy,annotation}
+For a new run, clone the repository into a separate directory and run all commands from its root. Do not overwrite the completed project. The following commands are a reconstruction of the final workflow from the implemented scripts and saved outputs; a full fresh-clone test has not been performed. In particular, the exact original assembly dataset manifest and early preprocessing command history were not recovered.
 
 ```bash
-cd /fs/ess/PAS3493/people/carbohydrate21/FP
-```
-
-Load the R environment:
-
-```bash
+cd /fs/ess/PAS3493/people/$USER
+git clone https://github.com/chandrimadas21/PLNTPTH5006-Final-Project.git FP_test
+cd FP_test
+mkdir -p logs data/{raw,processed,sra,primer_filtered,primer_trimmed,downsampled}
+mkdir -p results/qc/{raw,trimmed,primer_filtered,primer_trimmed}
+mkdir -p results/{assembly,salmon,expression,figures}
 module load gcc/12.3.0 R/4.6.1
 ```
 
-The workflow uses Bash, Slurm, Apptainer containers,
-R and Quarto.
+Use an OSC account with access to the repository and PAS3493. Confirm `apptainer`, `Rscript` and `quarto` are available. Required R packages include tidyverse, here, tximport, DESeq2, jsonlite and knitr; exact versions are recorded in the rendered report. Wait for all jobs in a stage to finish successfully before starting the next stage, except where an explicit Slurm dependency is used. Monitor with `squeue -u "$USER"` and inspect logs and outputs; a job disappearing from the queue does not establish success.
 
-Large sequencing files, computational outputs and logs
-are excluded from Git version control.
+## 3. Sample selection
 
-## 3. Reproducible sample selection
-
-Script: scripts/00_select_samples.R
-
-The sample-selection script filters the original metadata
-to retain RNA-seq libraries and identifies sites with
-samples at both 50% and 100% ERH.
-
-Five matched sites are selected based on the combined
-archive sizes to reduce computational requirements.
-
-This selection is independent of expression results,
-although selection by archive size may introduce
-sequencing-depth-related bias.
-
-Run:
+`00_select_samples.R` selects five matched sites with both humidity treatments based on combined archive sizes to reduce computational demand. Selection did not use expression results, but may introduce sequencing-depth-related bias. The selected metadata are already committed.
 
 ```bash
 Rscript scripts/00_select_samples.R
-```
-
-Inspect the selected samples:
-
-```bash
 cat metadata/samples.tsv
 ```
 
-Expected output:
-metadata/samples.tsv
+Confirm ten libraries and five matched pairs against the table above.
 
-The final design includes ten RNA-seq samples from
-five matched sites.
+## 4. Raw data acquisition
 
-Status: Implemented and successfully tested.
+`01_download_sra.sh` downloads SRA archives and converts them into paired FASTQ files using SRA Toolkit. It checks gzip integrity and refuses to overwrite existing reads. Choose either reuse or download, not both.
 
-## 4. Download and convert SRA sequencing data
-
-Script: scripts/01_download_sra.sh
-
-The script downloads sequencing archives using SRA
-Toolkit 3.4.1, converts them into paired-end FASTQ files,
-compresses the files and checks gzip integrity.
-
-Run the pilot sample:
+To reuse the existing data in a fresh clone (requires sufficient storage and read permission):
 
 ```bash
-sbatch scripts/01_download_sra.sh SRR27901443
+cp /fs/ess/PAS3493/people/carbohydrate21/FP/data/raw/*.fastq.gz data/raw/
 ```
 
-Monitor the job:
+Alternatively, submit downloads:
 
 ```bash
-squeue -u "$USER"
+while read -r run site erh; do
+    sbatch scripts/01_download_sra.sh "$run"
+done < <(tail -n +2 metadata/samples.tsv)
 ```
 
-Inspect the output:
+Expected: 20 compressed FASTQ files, two per library. All ten libraries were downloaded for the completed analysis.
+
+## 5. Raw quality assessment
+
+FastQC 0.12.1 assesses sequence quality, adapter content, GC content, duplication and overrepresented sequences.
 
 ```bash
-ls -lh data/raw/
+while read -r run site erh; do
+    sbatch scripts/02a_fastqc.sh \
+        "data/raw/${run}_1.fastq.gz" \
+        "data/raw/${run}_2.fastq.gz" results/qc/raw
+done < <(tail -n +2 metadata/samples.tsv)
 ```
 
-Expected paired-end output:
+Expected: 20 FastQC reports (HTML and ZIP files for each mate).
 
-- data/raw/SRR27901443_1.fastq.gz
-- data/raw/SRR27901443_2.fastq.gz
+## 6. Adapter and quality trimming
 
-The original pilot submission encountered an archive
-path mismatch. The script was revised to detect the
-actual SRA archive location and reuse existing downloads.
-
-The corrected pilot job successfully extracted
-40,408,308 read pairs (80,816,616 reads).
-
-Successful Slurm job: 58037478.
-
-Status: Successfully tested on one sample.
-
-The remaining nine samples will be downloaded after
-evaluating computational and storage requirements.
-
-## 5. Raw sequencing quality assessment
-
-Script: scripts/02_qc_preprocess.sh
-
-FastQC 0.12.1 is used to assess raw read quality,
-GC content, sequence duplication, overrepresented
-sequences and adapter contamination.
-
-Run:
+Trim Galore 2.3.0 uses paired-end mode, four cores, quality threshold 20 and minimum length 20 bp.
 
 ```bash
-sbatch --cpus-per-task=2 --mem=4G \
-    scripts/02_qc_preprocess.sh raw SRR27901443
+while read -r run site erh; do
+    sbatch scripts/02b_trim_galore.sh \
+        "data/raw/${run}_1.fastq.gz" \
+        "data/raw/${run}_2.fastq.gz" data/processed
+done < <(tail -n +2 metadata/samples.tsv)
 ```
 
-Inspect the quality reports:
+Expected names follow the observed pilot naming convention: `${run}_1_val_1.fq.gz` and `${run}_2_val_2.fq.gz`. Verify filenames before proceeding.
+
+Optional intermediate QC:
 
 ```bash
-ls -lh results/qc/raw/
+while read -r run site erh; do
+    sbatch scripts/02a_fastqc.sh \
+        "data/processed/${run}_1_val_1.fq.gz" \
+        "data/processed/${run}_2_val_2.fq.gz" results/qc/trimmed
+done < <(tail -n +2 metadata/samples.tsv)
 ```
 
-Extract FastQC summaries:
+## 7. Additional primer filtering
+
+Residual SMART primer-associated sequences were identified during pilot QC. `02d_cutadapt.sh` uses Cutadapt 5.2 to discard a read pair if either mate matches the specified primer or reverse complement, with at least 20 bases of overlap and zero allowed errors. The final quantification used files in `data/primer_filtered/`.
 
 ```bash
-for file in results/qc/raw/*_fastqc.zip; do
-    echo "$file"
-    unzip -p "$file" '*/summary.txt'
-done
+while read -r run site erh; do
+    sbatch scripts/02d_cutadapt.sh \
+        "data/processed/${run}_1_val_1.fq.gz" \
+        "data/processed/${run}_2_val_2.fq.gz" \
+        "data/primer_filtered/${run}_1.fq.gz" \
+        "data/primer_filtered/${run}_2.fq.gz"
+done < <(tail -n +2 metadata/samples.tsv)
 ```
 
-The pilot sample showed good base quality but failed
-the adapter-content and overrepresented-sequence modules.
+`02e_primer_trim.sh` is an alternative primer-trimming script (minimum retained length 20 bp, rather than discarding every primer-containing pair). It is not required for this reconstructed final filtering workflow. The original history does not establish the exact order of the exploratory primer-processing runs.
 
-Successful Slurm job: 58056009.
-
-Status: Successfully tested on one sample.
-
-## 6. Read preprocessing and post-trimming QC
-
-Script: scripts/02_qc_preprocess.sh
-
-Trim Galore 2.3.0 is used for paired-end adapter removal
-and quality trimming.
-
-Initial parameters:
-
-- Phred quality threshold: 20
-- Minimum retained read length: 20 bp
-
-Run:
+## 8. Final QC and MultiQC
 
 ```bash
-sbatch scripts/02_qc_preprocess.sh trim SRR27901443
+while read -r run site erh; do
+    sbatch scripts/02a_fastqc.sh \
+        "data/primer_filtered/${run}_1.fq.gz" \
+        "data/primer_filtered/${run}_2.fq.gz" results/qc/primer_filtered
+done < <(tail -n +2 metadata/samples.tsv)
 ```
 
-Inspect processed reads and reports:
+After QC jobs finish, aggregate raw and final QC and Trim Galore reports with MultiQC 1.35:
 
 ```bash
-ls -lh data/processed/
-ls -lh results/qc/trimmed/
+sbatch scripts/02c_multiqc.sh results/qc/raw \
+    results/qc/primer_filtered data/processed results/qc/multiqc_final
 ```
 
-Inspect post-trimming quality summaries:
+Expected: `results/qc/multiqc_final/multiqc_report.html` and `multiqc_data/multiqc_fastqc.txt` beneath the same directory. The completed FastQC table contains 40 data rows (20 raw mate files and 20 final mate files). The older `results/qc/multiqc/` report is a pilot report and must not be used for final read retention. Final retention was 281,405,005 of 375,060,724 read pairs (approximately 75.03%).
+
+## 9. Downsampling for assembly
+
+`03a_downsample.sh` uses seqtk with seed 100 for both mates. The intended assembly subset is ten million pairs per library; full retained libraries are used for Salmon. The reconstructed commands below assume primer-filtered reads as input. Verify that mates have equal record counts and identical ordering before sampling.
 
 ```bash
-for file in results/qc/trimmed/*_fastqc.zip; do
-    echo "$file"
-    unzip -p "$file" '*/summary.txt'
-done
+while read -r run site erh; do
+    sbatch scripts/03a_downsample.sh \
+        "data/primer_filtered/${run}_1.fq.gz" \
+        "data/primer_filtered/${run}_2.fq.gz" \
+        "data/downsampled/${run}_1.fq.gz" \
+        "data/downsampled/${run}_2.fq.gz" 10000000
+done < <(tail -n +2 metadata/samples.tsv)
 ```
 
-The pilot retained 40,275,892 read pairs, corresponding
-to approximately 99.67% of the original read pairs.
+## 10. Shared de novo assembly
 
-Adapter content improved from FAIL to WARN in both
-paired-end files.
+`03b_assemble.sh` uses rnaSPAdes (SPAdes 4.3.0), eight CPUs, a Slurm memory request of 128 GB and an assembler memory setting of 120 GB. Both humidity conditions contribute to a common reference.
 
-Residual adapter-associated and overrepresented sequences
-require additional investigation before finalizing the
-preprocessing strategy.
-
-Successful Slurm job: 58056102.
-
-Status: Successfully tested on one sample.
-Preprocessing parameters remain provisional.
-
-## 7. Summarize quality reports
-
-MultiQC 1.35 is used to aggregate raw FastQC,
-Trim Galore and post-trimming FastQC reports.
-
-Run:
+The original dataset manifest was not included in the retrieved history. The following generates a replacement manifest in JSON (also valid YAML) with one paired-end library per sample. Paths are resolved at runtime so the manifest can be used in a new project directory. This reconstructed manifest has not been tested against the original assembly.
 
 ```bash
-sbatch --cpus-per-task=2 --mem=4G \
-    --time=00:30:00 \
-    scripts/02_qc_preprocess.sh summary
+python3 - <<'PY'
+import csv, json
+from pathlib import Path
+libraries = []
+with open('metadata/samples.tsv') as f:
+    for row in csv.DictReader(f, delimiter='\t'):
+        run = row['run']
+        left = Path(f'data/downsampled/{run}_1.fq.gz').resolve()
+        right = Path(f'data/downsampled/{run}_2.fq.gz').resolve()
+        assert left.is_file() and right.is_file(), run
+        libraries.append({'type': 'paired-end', 'orientation': 'fr',
+                          'left reads': [str(left)], 'right reads': [str(right)]})
+Path('results/assembly/dataset.yaml').write_text(json.dumps(libraries, indent=2))
+PY
+sbatch scripts/03b_assemble.sh results/assembly/dataset.yaml \
+    results/assembly/rnaspades
 ```
 
-Expected output:
+Expected: `results/assembly/rnaspades/transcripts.fasta`. The existing assembly contains 313,218 sequences, totaling approximately 96.25 Mb, with median length 208 bp and N50 317 bp. Original completed assembly job: 58154950.
 
-results/qc/multiqc/multiqc_report.html
-
-Pilot Slurm job: 58056189.
-
-Status: Successfully tested on one sample.
-
-MultiQC aggregated four FastQC reports and two Trim Galore
-reports. The pilot job completed successfully in 18 seconds.
-
-Residual SMART primer-associated sequences remained abundant
-after standard adapter trimming. Additional primer-specific
-preprocessing will be evaluated before full assembly.
-
-## 8. De novo metatranscriptome assembly
-
-Script: scripts/03_assemble_metatranscriptome.sh
-
-rnaSPAdes will be used to construct a common transcriptome
-reference from samples representing both humidity
-conditions.
-
-MEGAHIT will be considered as an alternative assembler
-if computational limitations prevent rnaSPAdes assembly.
-
-After all required samples have been processed, the
-planned assembly command is:
+Generate the sequence-length table required by the Quarto report (replacement command producing the required `length_bp` column):
 
 ```bash
-sbatch scripts/03_assemble_metatranscriptome.sh trimmed
+awk 'BEGIN {OFS="\t"; print "transcript_id","length_bp"}
+/^>/ {if (id!="") print id,n; id=substr($1,2); n=0; next}
+{gsub(/[[:space:]]/, ""); n+=length($0)}
+END {if (id!="") print id,n}' \
+results/assembly/rnaspades/transcripts.fasta \
+> results/expression/transcript_lengths.tsv
 ```
 
-Expected output:
+## 11. Salmon quantification
 
-results/assembly/rnaspades/transcripts.fasta
-
-The script also supports raw reads as input.
-
-Memory requirements, assembly input size and potential
-paired-end downsampling will be evaluated before
-submitting the complete assembly job.
-
-Status: Script developed and Bash syntax validated.
-Assembly has not yet been executed.
-
-## 9. Transcript abundance quantification
-
-Script: scripts/04_quantify_salmon.sh
-
-Salmon 1.10.3 will quantify transcript abundance in each
-sample independently using the shared transcriptome.
-
-Build the transcriptome index:
+Salmon 2.12.0 was accessed using `oras://community.wave.seqera.io/library/mmseqs2_salmon_seqtk_spade:d4cd12d659aec7cd`. The final scripts use eight CPUs and 24 GB memory for indexing and quantification. Quantification uses automatic library-type detection (`-l A`) and the full primer-filtered reads, not the assembly subset.
 
 ```bash
-sbatch scripts/04_quantify_salmon.sh index
+index_job=$(sbatch --parsable scripts/04a_salmon_index.sh \
+    results/assembly/rnaspades/transcripts.fasta results/salmon/index)
+index_job=${index_job%%;*}
+while read -r run site erh; do
+    sbatch --dependency="afterok:${index_job}" \
+        --job-name="salmon_${run}" scripts/04b_salmon_quant.sh \
+        results/salmon/index \
+        "data/primer_filtered/${run}_1.fq.gz" \
+        "data/primer_filtered/${run}_2.fq.gz" \
+        "results/salmon/${run}"
+done < <(tail -n +2 metadata/samples.tsv)
 ```
 
-After successful index creation, quantify one sample:
+After successful completion, verify each `quant.sf` and `aux_info/meta_info.json`:
 
 ```bash
-sbatch scripts/04_quantify_salmon.sh \
-    quant SRR27901443 trimmed
+while read -r run site erh; do
+    test -s "results/salmon/${run}/quant.sf" && \
+    test -s "results/salmon/${run}/aux_info/meta_info.json" || \
+    echo "Missing output: $run"
+done < <(tail -n +2 metadata/samples.tsv)
 ```
 
-Expected output:
+All ten quantification outputs were generated for the completed analysis. Mapping ranged from 50.86% to 88.48%.
 
-results/salmon/SRR27901443/quant.sf
+## 12. Statistical analysis and final report
 
-Repeat quantification for all ten samples after
-validating the pilot quantification.
-
-Status: Script developed and Bash syntax validated.
-Quantification has not yet been executed.
-
-## 10. Fungal taxonomic classification
-
-Classify assembled transcripts using a broad protein
-reference database with taxonomy information.
-
-DIAMOND BLASTX and lowest common ancestor classification
-will be evaluated.
-
-Retain confidently classified fungal transcripts and
-record unresolved transcripts separately.
-
-See doc/annotation-plan.md for details.
-
-Expected output:
-
-results/taxonomy/fungal_transcript_ids.txt
-
-Status: Planned. Reference database selection and
-classification thresholds remain to be established.
-
-## 11. Functional annotation
-
-Predict coding regions and protein sequences using
-TransDecoder or another suitable tool.
-
-Evaluate eggNOG-mapper for functional annotation of
-predicted fungal proteins.
-
-Preserve transcript identifiers for integration with
-abundance and differential expression results.
-
-See doc/annotation-plan.md for details.
-
-Status: Planned. Software and database compatibility
-require verification.
-
-## 12. Statistical analysis and visualization
-
-Quarto document:
-analysis/expression_analysis.qmd
-
-Required R packages:
-
-- tidyverse 2.0.0
-- DESeq2 1.54.0
-- tximport 1.42.0
-- here 1.0.2
-
-Import sample metadata and validate the paired design.
-
-Import Salmon abundance estimates using tximport and
-retain taxonomically classified fungal transcripts.
-
-The proposed DESeq2 design is:
-
-    ~ site + erh
-
-The primary contrast compares 100% ERH against 50% ERH.
-
-Planned outputs include:
-
-- PCA plot
-- Differential expression results
-- Volcano plot
-- Functionally annotated transcript candidates
-
-When Quarto is available, render the document using:
+From the project root, load the R environment and render:
 
 ```bash
+module load gcc/12.3.0 R/4.6.1
 quarto render analysis/expression_analysis.qmd
 ```
 
-The downstream analysis chunks are currently disabled
-because the necessary biological inputs are unavailable.
+The report imports Salmon estimates using tximport with `txOut=TRUE` and `countsFromAbundance="lengthScaledTPM"`. Transcripts with counts of at least 10 in at least two libraries are retained. The DESeq2 design is `~ site + erh`, using positive-count size factors (`sfType="poscounts"`). The contrast compares 100% against 50% ERH. Significance is defined by Benjamini-Hochberg adjusted p-value below 0.05. Absolute estimated log2 fold change of at least one is a descriptive threshold, not a separate formal hypothesis test.
 
-Status: Metadata validated and analysis document
-developed. Quarto rendering and downstream statistical
-analysis remain to be tested.
+The report can reuse existing `results/expression/dds.rds` and `deseq2_results.rds` checkpoints; in a fresh run without them, it fits the model from Salmon outputs. Do not reuse checkpoints from a different dataset or model. The completed analysis retained 103,600 transcripts and identified 40,309 significantly differentially abundant sequences (18,846 higher and 21,463 lower at 100% ERH).
 
-## 13. Interpretation and limitations
+Outputs include read retention, assembly and mapping summaries, PCA, sample correlations, differential abundance, volcano plot and selected-transcript heatmap. The final standalone HTML is `analysis/expression_analysis.html`; selected figures and tables are tracked in `final_outputs/`. The full differential abundance table is available on OSC at `results/expression/DESeq2_results.csv`.
 
-Relative transcript abundance changes may reflect
-changes in microbial community composition,
-transcriptional regulation, or both.
+## 13. Historical scripts, limitations and future directions
 
-The selected dataset represents a computationally
-manageable subset of the original experiment.
+The older combined scripts `02_qc_preprocess.sh`, `03_assemble_metatranscriptome.sh` and `04_quantify_salmon.sh` document preliminary workflow development. Use the individual scripts described above for the reconstructed final workflow. The original proposal, progress report and annotation plan are retained as historical documentation.
 
-The final workflow will be evaluated for preprocessing
-efficiency, assembly quality, quantification accuracy,
-taxonomic assignment and statistical assumptions.
+No fungal-specific assignment or functional annotation was completed. Relative abundance differences may reflect community composition, organism-specific transcription, or both. Short and redundant assembled sequences, different mapping efficiencies, the limited number of matched sites and assembly subsampling restrict interpretation. Counts of significant assembled transcripts should not be interpreted as counts of unique genes.
 
-No differential expression or functional annotation
-results have been generated at this stage.
+The original project was successfully rendered with the existing OSC outputs. A complete clean-clone rerun has not been performed; the reconstructed early-stage commands and assembly manifest require verification before claiming exact end-to-end reproducibility. Taxonomic and functional annotation are future directions.

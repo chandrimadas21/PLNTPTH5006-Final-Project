@@ -130,3 +130,7 @@ Fungal-specific taxonomic classification and functional annotation were not comp
 
 - [NCBI BioProject PRJNA1072816](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA1072816)
 - [Original publication](https://doi.org/10.1186/s40168-024-01915-9)
+
+## Generative AI use
+
+I used ChatGPT (OpenAI) and Claude (Anthropic) to assist with workflow development and refinement, rephrasing sentences, correcting grammatical errors, drafting and revising Bash, Slurm, R, and Quarto code, and troubleshooting computational errors. I executed the computational workflow on OSC, inspected the generated outputs, and reviewed the scientific results.
